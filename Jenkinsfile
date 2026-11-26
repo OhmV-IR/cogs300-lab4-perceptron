@@ -8,7 +8,7 @@
 //   and marks the build's SUCCESS log line with "(MONO FALLBACK, ...)".
 // - Every other target is built with -noMonoFallback, so an IL2CPP project fails
 //   instead of quietly producing a Mono player when IL2CPP is unavailable.
-// - Agent image modules (UNITY_INSTALLS): 2020.3.49f1:ba48d4efcef1:windows-mono,webgl,linux-il2cpp
+// - Agent image modules (UNITY_INSTALLS): 2020.3.49f1:18249dd5551b:windows-mono,webgl,linux-il2cpp
 def buildDir(String target, String buildType) {
   def projectPrefix = (env.PROJECT_DIR == '.') ? '' : "${env.PROJECT_DIR}/"
   return "${projectPrefix}Builds/${target}/${buildType}"
