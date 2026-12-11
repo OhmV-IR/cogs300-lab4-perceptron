@@ -10,7 +10,7 @@
 //         -executeMethod CommandLineBuild.Build -logFile build.log
 //
 // Arguments:
-//   -buildTarget Linux64|Win64|WebGL   required; also read by Unity itself to pick the platform
+//   -buildTarget Linux64|Win64|WebGL|Android|WindowsStoreApps  required; also read by Unity itself to pick the platform
 //   -buildType Release|Development     optional, default Release
 //   -devBuild                          optional, same as -buildType Development
 //   -outputPath path                   optional, default Builds/{target}/{buildType}/
@@ -34,7 +34,7 @@ public static class CommandLineBuild
   private const string WipeRootName = "Builds";
 
   /// <summary>
-  /// Builds the enabled scenes for -buildTarget (Linux64, Win64 or WebGL) into Builds/{target}/{buildType}/.
+  /// Builds the enabled scenes for -buildTarget (Linux64, Win64, WebGL, Android or WindowsStoreApps) into Builds/{target}/{buildType}/.
   /// Optional arguments: -buildType Release|Development, -devBuild, -outputPath path,
   /// -noMonoFallback, -failOnBuildErrors.
   /// </summary>
@@ -57,17 +57,17 @@ public static class CommandLineBuild
     string targetArgument = GetCommandLineArgument("-buildTarget");
     if (string.IsNullOrEmpty(targetArgument))
     {
-      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64 or WebGL).");
+      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
-    // targetName is the canonical spelling (Linux64, Win64, WebGL), whatever was typed
+    // targetName is the canonical spelling (Linux64, Win64, WebGL, Android, WindowsStoreApps), whatever was typed
     BuildTarget target;
     BuildTargetGroup group;
     string targetName;
     if (!TryGetTarget(targetArgument, out target, out group, out targetName))
     {
-      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetArgument + "' (use Linux64, Win64 or WebGL).");
+      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetArgument + "' (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
@@ -150,7 +150,10 @@ public static class CommandLineBuild
     options.targetGroup = group;
 #endif
 
-    // 4. Use Mono where IL2CPP cannot build on this machine, then put the setting back
+    // 4. Platform settings the agent has to provide
+    ConfigurePlatform(target);
+
+    // 5. Use Mono where IL2CPP cannot build on this machine, then put the setting back
     ScriptingImplementation originalBackend = PlayerSettings.GetScriptingBackend(group);
     bool backendChanged = false;
     if (originalBackend == ScriptingImplementation.IL2CPP)
@@ -173,7 +176,7 @@ public static class CommandLineBuild
 
     try
     {
-      // 5. Build and check the result
+      // 6. Build and check the result
 #if UNITY_2018_1_OR_NEWER
       BuildReport report = BuildPipeline.BuildPlayer(options);
       if (report.summary.result == BuildResult.Succeeded)
@@ -228,7 +231,7 @@ public static class CommandLineBuild
   // "was the player written?" check still cannot be fooled by a previous build.
   private static void PrepareOutputFolder(BuildTarget target, string outputPath)
   {
-    string directory = target == BuildTarget.WebGL ? outputPath : Path.GetDirectoryName(outputPath);
+    string directory = (target == BuildTarget.WebGL || target == BuildTarget.WSAPlayer) ? outputPath : Path.GetDirectoryName(outputPath);
     string fullDirectory = string.IsNullOrEmpty(directory) ? null : NormalizePath(directory);
 
     string reason = GetWipeRefusalReason(fullDirectory);
@@ -378,6 +381,18 @@ public static class CommandLineBuild
         group = BuildTargetGroup.WebGL;
         canonicalName = "WebGL";
         return true;
+      case "android":
+        target = BuildTarget.Android;
+        group = BuildTargetGroup.Android;
+        canonicalName = "Android";
+        return true;
+      case "windowsstoreapps":
+      case "wsaplayer":
+      case "uwp":
+        target = BuildTarget.WSAPlayer;
+        group = BuildTargetGroup.WSA;
+        canonicalName = "WindowsStoreApps";
+        return true;
       default:
         target = BuildTarget.NoTarget;
         group = BuildTargetGroup.Unknown;
@@ -480,6 +495,17 @@ public static class CommandLineBuild
     {
       return File.Exists(Path.Combine(outputPath, "index.html")) && HasFiles(Path.Combine(outputPath, "Build"));
     }
+    if (target == BuildTarget.WSAPlayer)
+    {
+      // UWP builds write a Visual Studio solution, not a player
+      return Directory.Exists(outputPath) && Directory.GetFiles(outputPath, "*.sln").Length > 0;
+    }
+    if (target == BuildTarget.Android)
+    {
+      // An Android build is a single .apk with everything inside it
+      FileInfo apk = new FileInfo(outputPath);
+      return apk.Exists && apk.Length > 0;
+    }
     FileInfo player = new FileInfo(outputPath);
     if (!player.Exists || player.Length == 0)
     {
@@ -508,6 +534,10 @@ public static class CommandLineBuild
         return Path.Combine(baseDir, productName + ".x86_64");
       case BuildTarget.WebGL:
         return baseDir; // WebGL outputs a folder containing index.html and Build files
+      case BuildTarget.Android:
+        return Path.Combine(baseDir, productName + ".apk");
+      case BuildTarget.WSAPlayer:
+        return baseDir; // Unity writes a Visual Studio solution into this folder
       default:
         return Path.Combine(baseDir, productName);
     }
@@ -529,6 +559,55 @@ public static class CommandLineBuild
 
   // Returns the value after the flag, or null when the flag was not passed. A flag that is
   // there without a value (end of the command line, or followed by another -flag) is an error.
+  private static void ConfigurePlatform(BuildTarget target)
+  {
+    if (target == BuildTarget.Android)
+    {
+      // Unity 2017.4 and 2018.2 can't download the Android SDK and JDK themselves, so take
+      // them from the agent's environment when it sets them.
+      SetEditorPathFromEnvironment("AndroidSdkRoot", "ANDROID_SDK_ROOT");
+      SetEditorPathFromEnvironment("JdkPath", "JAVA_HOME");
+      SetEditorPathFromEnvironment("AndroidNdkRoot", "ANDROID_NDK_ROOT");
+    }
+    else if (target == BuildTarget.WSAPlayer)
+    {
+      // The lab's UWP projects all run on HoloLens. Set by name, because these settings were
+      // renamed or retired in newer Unity versions and must not stop this script compiling there.
+      SetEditorUserBuildSetting("wsaSubtarget", "HoloLens");
+      SetEditorUserBuildSetting("wsaUWPBuildType", "D3D");
+    }
+  }
+
+  private static void SetEditorPathFromEnvironment(string editorPref, string variable)
+  {
+    string value = Environment.GetEnvironmentVariable(variable);
+    if (!string.IsNullOrEmpty(value))
+    {
+      Debug.Log("[CLI Build] Using " + variable + " for " + editorPref + ": " + value);
+      EditorPrefs.SetString(editorPref, value);
+    }
+  }
+
+  private static void SetEditorUserBuildSetting(string property, string enumValue)
+  {
+    System.Reflection.PropertyInfo info = typeof(EditorUserBuildSettings).GetProperty(property,
+      System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+    if (info == null || !info.CanWrite || !info.PropertyType.IsEnum)
+    {
+      Debug.LogWarning("[CLI Build] EditorUserBuildSettings." + property + " doesn't exist in this Unity version. Leaving it as the project has it.");
+      return;
+    }
+    try
+    {
+      info.SetValue(null, Enum.Parse(info.PropertyType, enumValue), null);
+      Debug.Log("[CLI Build] EditorUserBuildSettings." + property + " = " + enumValue);
+    }
+    catch (ArgumentException)
+    {
+      Debug.LogWarning("[CLI Build] EditorUserBuildSettings." + property + " has no value '" + enumValue + "' in this Unity version. Leaving it as the project has it.");
+    }
+  }
+
   private static string GetCommandLineArgument(string flag)
   {
     string[] args = Environment.GetCommandLineArgs();
