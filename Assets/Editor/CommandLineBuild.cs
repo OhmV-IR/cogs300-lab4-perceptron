@@ -10,7 +10,7 @@
 //         -executeMethod CommandLineBuild.Build -logFile build.log
 //
 // Arguments:
-//   -buildTarget Linux64|Win64|WebGL|Android|WindowsStoreApps  required; also read by Unity itself to pick the platform
+//   -buildTarget Linux64|Win64|OSXUniversal|WebGL|Android|WindowsStoreApps  required; also read by Unity itself to pick the platform
 //   -buildType Release|Development     optional, default Release
 //   -devBuild                          optional, same as -buildType Development
 //   -outputPath path                   optional, default Builds/{target}/{buildType}/
@@ -34,7 +34,7 @@ public static class CommandLineBuild
   private const string WipeRootName = "Builds";
 
   /// <summary>
-  /// Builds the enabled scenes for -buildTarget (Linux64, Win64, WebGL, Android or WindowsStoreApps) into Builds/{target}/{buildType}/.
+  /// Builds the enabled scenes for -buildTarget (Linux64, Win64, OSXUniversal, WebGL, Android or WindowsStoreApps) into Builds/{target}/{buildType}/.
   /// Optional arguments: -buildType Release|Development, -devBuild, -outputPath path,
   /// -noMonoFallback, -failOnBuildErrors.
   /// </summary>
@@ -57,17 +57,17 @@ public static class CommandLineBuild
     string targetArgument = GetCommandLineArgument("-buildTarget");
     if (string.IsNullOrEmpty(targetArgument))
     {
-      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
+      Debug.LogError("[CLI Build] Error: '-buildTarget' argument is missing (use Linux64, Win64, OSXUniversal, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
-    // targetName is the canonical spelling (Linux64, Win64, WebGL, Android, WindowsStoreApps), whatever was typed
+    // targetName is the canonical spelling (Linux64, Win64, OSXUniversal, WebGL, Android, WindowsStoreApps), whatever was typed
     BuildTarget target;
     BuildTargetGroup group;
     string targetName;
     if (!TryGetTarget(targetArgument, out target, out group, out targetName))
     {
-      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetArgument + "' (use Linux64, Win64, WebGL, Android or WindowsStoreApps).");
+      Debug.LogError("[CLI Build] Error: unsupported -buildTarget '" + targetArgument + "' (use Linux64, Win64, OSXUniversal, WebGL, Android or WindowsStoreApps).");
       return false;
     }
 
@@ -376,6 +376,14 @@ public static class CommandLineBuild
         group = BuildTargetGroup.Standalone;
         canonicalName = "Linux64";
         return true;
+      case "osxuniversal":
+      case "standaloneosx":
+      case "macos":
+      case "osx":
+        target = BuildTarget.StandaloneOSX;
+        group = BuildTargetGroup.Standalone;
+        canonicalName = "OSXUniversal";
+        return true;
       case "webgl":
         target = BuildTarget.WebGL;
         group = BuildTargetGroup.WebGL;
@@ -431,6 +439,12 @@ public static class CommandLineBuild
         }
         break;
 #endif
+      case BuildTarget.StandaloneOSX:
+        if (Application.platform != RuntimePlatform.OSXEditor)
+        {
+          return "IL2CPP macOS players can only be built on a Mac";
+        }
+        break;
       default:
         return null;
     }
@@ -506,6 +520,11 @@ public static class CommandLineBuild
       FileInfo apk = new FileInfo(outputPath);
       return apk.Exists && apk.Length > 0;
     }
+    if (target == BuildTarget.StandaloneOSX)
+    {
+      // A macOS player is a .app folder
+      return Directory.Exists(Path.Combine(outputPath, "Contents"));
+    }
     FileInfo player = new FileInfo(outputPath);
     if (!player.Exists || player.Length == 0)
     {
@@ -532,6 +551,8 @@ public static class CommandLineBuild
         return Path.Combine(baseDir, productName + ".exe");
       case BuildTarget.StandaloneLinux64:
         return Path.Combine(baseDir, productName + ".x86_64");
+      case BuildTarget.StandaloneOSX:
+        return Path.Combine(baseDir, productName + ".app");
       case BuildTarget.WebGL:
         return baseDir; // WebGL outputs a folder containing index.html and Build files
       case BuildTarget.Android:
@@ -569,6 +590,10 @@ public static class CommandLineBuild
       SetEditorPathFromEnvironment("JdkPath", "JAVA_HOME");
       SetEditorPathFromEnvironment("AndroidNdkRoot", "ANDROID_NDK_ROOT");
     }
+    else if (target == BuildTarget.StandaloneOSX)
+    {
+      ConfigureMac();
+    }
     else if (target == BuildTarget.WSAPlayer)
     {
       // The lab's UWP projects all run on HoloLens. Set by name, because these settings were
@@ -576,6 +601,47 @@ public static class CommandLineBuild
       SetEditorUserBuildSetting("wsaSubtarget", "HoloLens");
       SetEditorUserBuildSetting("wsaUWPBuildType", "D3D");
     }
+  }
+
+  // macOS players: one app for Apple silicon and Intel Macs by default (Unity 2020.2 and
+  // newer). MAC_ARCHITECTURE=x64 builds an Intel-only app instead, for projects whose
+  // native plugins have no Apple silicon version (Apple silicon Macs run it through
+  // Rosetta). MAC_MICROPHONE_USAGE is the text macOS shows when the app asks for the
+  // microphone.
+  private static void ConfigureMac()
+  {
+#if UNITY_2020_2_OR_NEWER
+    string architecture = Environment.GetEnvironmentVariable("MAC_ARCHITECTURE");
+    if (string.IsNullOrEmpty(architecture))
+    {
+      architecture = "x64ARM64";
+    }
+    Debug.Log("[CLI Build] macOS architecture: " + architecture);
+    EditorUserBuildSettings.SetPlatformSettings("Standalone", "OSXUniversal", "Architecture", architecture);
+#else
+    Debug.Log("[CLI Build] This Unity version builds Intel-only macOS players. Apple silicon Macs run them through Rosetta.");
+#endif
+    string microphoneUsage = Environment.GetEnvironmentVariable("MAC_MICROPHONE_USAGE");
+    if (!string.IsNullOrEmpty(microphoneUsage))
+    {
+      SetMacPlayerSetting("microphoneUsageDescription", microphoneUsage);
+    }
+  }
+
+  // Set by name, because PlayerSettings.macOS gained settings over time and this script
+  // must still compile on older Unity versions.
+  private static void SetMacPlayerSetting(string property, string value)
+  {
+    Type macType = typeof(PlayerSettings).GetNestedType("macOS", System.Reflection.BindingFlags.Public);
+    System.Reflection.PropertyInfo info = macType == null ? null : macType.GetProperty(property,
+      System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+    if (info == null || !info.CanWrite || info.PropertyType != typeof(string))
+    {
+      Debug.LogWarning("[CLI Build] PlayerSettings.macOS." + property + " doesn't exist in this Unity version. Leaving it as the project has it.");
+      return;
+    }
+    info.SetValue(null, value, null);
+    Debug.Log("[CLI Build] PlayerSettings.macOS." + property + " set from the environment.");
   }
 
   private static void SetEditorPathFromEnvironment(string editorPref, string variable)
